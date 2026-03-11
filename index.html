@@ -1,0 +1,317 @@
+import React, { useState, useEffect } from 'react';
+
+// 1단계 국가 데이터 (기본 10개국)
+const LEVEL1_COUNTRIES = [
+  { name: "Korea", image: "https://upload.wikimedia.org/wikipedia/commons/0/09/Flag_of_South_Korea.svg" },
+  { name: "China", image: "https://upload.wikimedia.org/wikipedia/commons/f/fa/Flag_of_the_People%27s_Republic_of_China.svg" },
+  { name: "Kenya", image: "https://upload.wikimedia.org/wikipedia/commons/4/49/Flag_of_Kenya.svg" },
+  { name: "France", image: "https://upload.wikimedia.org/wikipedia/en/c/c3/Flag_of_France.svg" },
+  { name: "U.S.", image: "https://upload.wikimedia.org/wikipedia/en/a/a4/Flag_of_the_United_States.svg" },
+  { name: "Mexico", image: "https://upload.wikimedia.org/wikipedia/commons/f/fc/Flag_of_Mexico.svg" },
+  { name: "Australia", image: "https://upload.wikimedia.org/wikipedia/en/b/b9/Flag_of_Australia.svg" },
+  { name: "Canada", image: "https://upload.wikimedia.org/wikipedia/en/c/cf/Flag_of_Canada.svg" },
+  { name: "the UK", image: "https://upload.wikimedia.org/wikipedia/en/a/ae/Flag_of_the_United_Kingdom.svg" },
+  { name: "Japan", image: "https://upload.wikimedia.org/wikipedia/en/9/9e/Flag_of_Japan.svg" },
+];
+
+// 2단계 국가 데이터 (새로운 10개국)
+const LEVEL2_COUNTRIES = [
+  { name: "Brazil", image: "https://upload.wikimedia.org/wikipedia/en/0/05/Flag_of_Brazil.svg" },
+  { name: "Germany", image: "https://upload.wikimedia.org/wikipedia/en/b/ba/Flag_of_Germany.svg" },
+  { name: "Italy", image: "https://upload.wikimedia.org/wikipedia/en/0/03/Flag_of_Italy.svg" },
+  { name: "Spain", image: "https://upload.wikimedia.org/wikipedia/en/9/9a/Flag_of_Spain.svg" },
+  { name: "India", image: "https://upload.wikimedia.org/wikipedia/en/4/41/Flag_of_India.svg" },
+  { name: "Egypt", image: "https://upload.wikimedia.org/wikipedia/commons/f/fe/Flag_of_Egypt.svg" },
+  { name: "Argentina", image: "https://upload.wikimedia.org/wikipedia/commons/1/1a/Flag_of_Argentina.svg" },
+  { name: "Vietnam", image: "https://upload.wikimedia.org/wikipedia/commons/2/21/Flag_of_Vietnam.svg" },
+  { name: "Turkey", image: "https://upload.wikimedia.org/wikipedia/commons/b/b4/Flag_of_Turkey.svg" },
+  { name: "South Africa", image: "https://upload.wikimedia.org/wikipedia/commons/a/af/Flag_of_South_Africa.svg" },
+];
+
+// 배열 섞기 함수 (피셔-예이츠 셔플)
+const shuffleArray = (array) => {
+  const newArray = [...array];
+  for (let i = newArray.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [newArray[i], newArray[j]] = [newArray[j], newArray[i]];
+  }
+  return newArray;
+};
+
+// 텍스트를 영어로 읽어주는 함수 추가
+const speakText = (text) => {
+  if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel(); // 기존에 나오던 음성이 있다면 취소
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'en-US'; // 영어(미국) 발음으로 설정
+    
+    // 기기에 설치된 음성 목록을 가져와서 명시적으로 영어 음성 지정
+    // (일부 환경에서 'Korea' 같은 특정 단어를 자국어 엔진이 읽으려다 오류가 나는 현상 방지)
+    const voices = window.speechSynthesis.getVoices();
+    const enVoice = voices.find(voice => voice.lang === 'en-US' || voice.lang.includes('en'));
+    if (enVoice) {
+      utterance.voice = enVoice;
+    }
+
+    utterance.rate = 1.0; // 말하기 속도 (기본)
+    window.speechSynthesis.speak(utterance);
+  }
+};
+
+// 정답 효과음 재생 함수 (Web Audio API 사용)
+const playCorrectSound = () => {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+    
+    osc.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    
+    osc.type = 'sine'; // 맑고 부드러운 소리
+    // '딩동!' 느낌의 주파수 변화 (도 -> 미)
+    osc.frequency.setValueAtTime(523.25, ctx.currentTime); 
+    osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.1); 
+    
+    // 소리가 자연스럽게 사라지도록 볼륨 조절
+    gainNode.gain.setValueAtTime(0, ctx.currentTime);
+    gainNode.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 0.05);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+    
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.5);
+  } catch (error) {
+    console.log("Audio API not supported");
+  }
+};
+
+export default function App() {
+  const [gameState, setGameState] = useState('start'); // 'start', 'playing', 'end'
+  const [currentLevel, setCurrentLevel] = useState(1); // 현재 레벨 상태 추가
+  const [questions, setQuestions] = useState([]);
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  const [score, setScore] = useState(0);
+  
+  // 상태 변경: 선택한 답(단일) -> 틀린 답들(배열)과 정답 여부(불리언)로 변경
+  const [wrongGuesses, setWrongGuesses] = useState([]);
+  const [isCorrect, setIsCorrect] = useState(false);
+
+  // 문제가 바뀔 때마다 "Where are you from?" 읽어주기
+  useEffect(() => {
+    if (gameState === 'playing') {
+      speakText("Where are you from?");
+    }
+  }, [currentQuestionIndex, gameState]);
+
+  // 게임 시작 초기화
+  const startGame = (level) => {
+    setCurrentLevel(level);
+    const sourceCountries = level === 1 ? LEVEL1_COUNTRIES : LEVEL2_COUNTRIES;
+
+    // 10개의 문제 랜덤 선택
+    const shuffledCountries = shuffleArray(sourceCountries).slice(0, 10);
+    
+    // 각 문제마다 4개의 보기 생성
+    const generatedQuestions = shuffledCountries.map(country => {
+      const otherCountries = sourceCountries.filter(c => c.name !== country.name);
+      const wrongAnswers = shuffleArray(otherCountries).slice(0, 3);
+      const options = shuffleArray([country, ...wrongAnswers]);
+      
+      return {
+        ...country,
+        options
+      };
+    });
+
+    setQuestions(generatedQuestions);
+    setCurrentQuestionIndex(0);
+    setScore(0);
+    setGameState('playing');
+    setWrongGuesses([]);
+    setIsCorrect(false);
+  };
+
+  // 정답 선택 처리
+  const handleAnswer = (option) => {
+    // 이미 정답을 맞췄거나, 이미 눌러본 오답인 경우 무시
+    if (isCorrect || wrongGuesses.includes(option.name)) return; 
+
+    const currentQuestion = questions[currentQuestionIndex];
+    const correct = option.name === currentQuestion.name;
+    
+    if (correct) {
+      // 정답일 경우 완전한 문장으로 읽어주기
+      speakText(`I'm from ${option.name}.`);
+      playCorrectSound(); // 정답 효과음 재생
+      setIsCorrect(true);
+      
+      // 첫 번째 시도에 맞췄을 때만 점수 +1
+      if (wrongGuesses.length === 0) {
+        setScore(prev => prev + 1);
+      }
+
+      // 1.5초 후 다음 문제로
+      setTimeout(() => {
+        if (currentQuestionIndex < questions.length - 1) {
+          setCurrentQuestionIndex(prev => prev + 1);
+          setWrongGuesses([]);
+          setIsCorrect(false);
+        } else {
+          setGameState('end');
+        }
+      }, 1500);
+    } else {
+      // 오답일 경우 나라 이름만 읽어주기
+      speakText(option.name);
+      // 오답인 경우 틀린 목록에 추가 (버튼을 빨간색으로 만들기 위함)
+      setWrongGuesses(prev => [...prev, option.name]);
+    }
+  };
+
+  // 1. 시작 화면
+  if (gameState === 'start') {
+    return (
+      <div className="min-h-screen bg-blue-50 flex flex-col items-center justify-center p-4 font-sans">
+        <div className="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center">
+          <div className="text-6xl mb-4">🌍</div>
+          <h1 className="text-3xl font-bold text-blue-600 mb-2">Where are you from?</h1>
+          <p className="text-gray-600 mb-8 font-medium">국기를 보고 어느 나라인지 영어로 맞춰보세요!</p>
+          
+          <div className="space-y-4">
+            <button 
+              onClick={() => startGame(1)}
+              className="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-8 rounded-2xl text-xl transition-all transform hover:scale-105 active:scale-95 shadow-md flex items-center justify-center gap-2"
+            >
+              <span>Level 1 시작</span> <span className="text-2xl">⭐</span>
+            </button>
+            <button 
+              onClick={() => startGame(2)}
+              className="w-full bg-purple-500 hover:bg-purple-600 text-white font-bold py-4 px-8 rounded-2xl text-xl transition-all transform hover:scale-105 active:scale-95 shadow-md flex items-center justify-center gap-2"
+            >
+              <span>Level 2 시작 (새로운 나라)</span> <span className="text-2xl">🌟</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 3. 종료 화면
+  if (gameState === 'end') {
+    return (
+      <div className="min-h-screen bg-blue-50 flex flex-col items-center justify-center p-4 font-sans">
+        <div className="bg-white p-8 rounded-3xl shadow-xl max-w-md w-full text-center">
+          <div className="text-6xl mb-4">{score >= 8 ? '🏆' : score >= 5 ? '👍' : '💪'}</div>
+          <h2 className="text-3xl font-bold text-gray-800 mb-2">Level {currentLevel} Clear!</h2>
+          <p className="text-xl text-gray-600 mb-6">
+            Your score is <span className="text-blue-600 font-bold text-2xl">{score}</span> / {questions.length}
+          </p>
+          
+          <div className="mb-8 p-4 bg-gray-100 rounded-xl">
+            {score === 10 && <p className="text-green-600 font-bold">Perfect! You are excellent!</p>}
+            {score >= 7 && score < 10 && <p className="text-blue-600 font-bold">Great job!</p>}
+            {score < 7 && <p className="text-orange-500 font-bold">Good try! Let's play again!</p>}
+          </div>
+
+          <div className="space-y-3">
+            <button 
+              onClick={() => startGame(currentLevel)}
+              className="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-8 rounded-2xl text-lg transition-all transform hover:scale-105 active:scale-95 shadow-md"
+            >
+              다시 하기 (Play Again) 🔄
+            </button>
+            <button 
+              onClick={() => setGameState('start')}
+              className="w-full bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-4 px-8 rounded-2xl text-lg transition-all transform hover:scale-105 active:scale-95 shadow-sm"
+            >
+              처음으로 (Home) 🏠
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. 게임 진행 화면
+  const currentQuestion = questions[currentQuestionIndex];
+
+  return (
+    <div className="min-h-screen bg-blue-50 flex flex-col items-center justify-center p-4 font-sans">
+      <div className="bg-white p-6 md:p-8 rounded-3xl shadow-xl max-w-lg w-full">
+        
+        {/* 상단 진행 상태 & 점수 */}
+        <div className="flex justify-between items-start mb-6">
+          <div className="flex flex-col gap-2">
+            <span className={`text-xs font-bold px-3 py-1 rounded-full w-fit ${currentLevel === 1 ? 'bg-blue-100 text-blue-800' : 'bg-purple-100 text-purple-800'}`}>
+              Level {currentLevel}
+            </span>
+            <span className="bg-gray-100 text-gray-800 text-sm font-bold px-4 py-2 rounded-full">
+              Question {currentQuestionIndex + 1} / {questions.length}
+            </span>
+          </div>
+          <span className="bg-yellow-100 text-yellow-800 text-sm font-bold px-4 py-2 rounded-full mt-1">
+            Score: {score}
+          </span>
+        </div>
+
+        {/* 문제 영역 */}
+        <div className="text-center mb-8 relative">
+          {/* 정답/오답 피드백 오버레이 (정답일 때만 표시되도록 수정) */}
+          {isCorrect && (
+            <div className="absolute top-0 left-0 w-full h-full flex items-center justify-center rounded-2xl bg-green-100 bg-opacity-80 z-10 transition-opacity">
+              <span className="text-6xl font-black text-green-500 animate-bounce">
+                Correct! ⭕
+              </span>
+            </div>
+          )}
+
+          <div className="flex justify-center items-center h-[120px] mb-4 drop-shadow-md">
+            {currentQuestion.image ? (
+              <img src={currentQuestion.image} alt={`${currentQuestion.name} flag`} className="h-full object-contain border border-gray-200 rounded-md shadow-sm" />
+            ) : (
+              <span className="text-[100px] leading-none">{currentQuestion.flag}</span>
+            )}
+          </div>
+          
+          <div className="bg-gray-50 rounded-2xl p-4 border-2 border-dashed border-gray-200">
+            <p className="text-gray-600 text-sm mb-1 font-semibold">Look at the flag!</p>
+            <p className="text-2xl md:text-3xl font-bold text-gray-800">
+              "Where are you from?"
+            </p>
+          </div>
+        </div>
+
+        {/* 보기 영역 */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {currentQuestion.options.map((option, index) => {
+            // 버튼 색상 결정 로직
+            let buttonClass = "bg-white border-2 border-gray-200 text-gray-700 hover:border-blue-500 hover:bg-blue-50";
+            
+            if (isCorrect && option.name === currentQuestion.name) {
+              // 정답을 맞춘 상태에서 정답 버튼
+              buttonClass = "bg-green-500 border-green-500 text-white shadow-lg z-20 scale-105 transition-transform";
+            } else if (wrongGuesses.includes(option.name)) {
+              // 내가 눌렀던 오답 버튼 (빨간색으로 표시하고 비활성화 느낌)
+              buttonClass = "bg-red-500 border-red-500 text-white opacity-70";
+            } else if (isCorrect) {
+              // 정답을 맞춘 후 나머지 선택 안된 버튼들
+              buttonClass = "bg-gray-100 border-gray-200 text-gray-400 opacity-50";
+            }
+
+            return (
+              <button
+                key={index}
+                onClick={() => handleAnswer(option)}
+                disabled={isCorrect || wrongGuesses.includes(option.name)}
+                className={`py-4 px-6 rounded-2xl font-bold text-lg md:text-xl transition-all ${buttonClass}`}
+              >
+                {option.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
